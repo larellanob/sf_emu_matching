@@ -4,62 +4,36 @@ import fedrarootlogon
 import rootUtils as ut
 from array import array
 from pathlib import Path
+from collections import defaultdict
 
 from utils.cell_geometry import *
 
 from argparse import ArgumentParser
 parser = ArgumentParser()
+parser.add_argument("--input_fedra",  dest="fedra_fname",  type=str, required=True)
+parser.add_argument("--output_dir", dest="output_dir", type=str, required=True)
+parser.add_argument("--temp_output", dest="temp_output_file", type=str, required=True)
+parser.add_argument("--workdir", dest="work_dir", default="/afs/cern.ch/user/l/luarella/work-luarella/public/sf_emu_matching")
 parser.add_argument("--brick", dest="brick", type=int, default=21)
 parser.add_argument("--run", dest="run", type=int, default=1)
 parser.add_argument("--binwidth",dest="binwidth",type=int, default=100)
 parser.add_argument("--cellx", dest="cellx", type=int, default=9)
 parser.add_argument("--celly", dest="celly", type=int, default=15)
 parser.add_argument("--minclusters", dest="min_clusters", type=int, default=1)
-parser.add_argument("--sample", dest="sample", default="FLUKA") # FLUKA, V2, data
 parser.add_argument("--threshold", dest="threshold", type=int, default=5) # number of new tracks per bin for clustering
 parser.add_argument("--maxgap",    dest="maxgap",    type=int, default=1) # max gap for clustering in xy and z
+parser.add_argument("--mc", dest="is_mc", action='store_true')
 args = parser.parse_args()
 
 nbins_cell = int(10000/args.binwidth)
-is_data = False
-if args.sample == "data":
-    is_data = True
-is_mc = not is_data
-xi_cell, xf_cell, yi_cell, yf_cell = get_cell_borders(args.cellx, args.celly, args.brick, is_data)
+xi_cell, xf_cell, yi_cell, yf_cell = get_cell_borders(args.cellx, args.celly, args.brick)
 
-# work dir
-eos_dir = f"/eos/experiment/sndlhc/users/luarella"
-work_dir = f"/afs/cern.ch/user/l/luarella/work-luarella/public/sf_emu_matching"
+print("Opening FEDRA file")    
+fedra_tfile = ROOT.TFile(f"{args.fedra_fname}")
+fedra_ttree = fedra_tfile.Get("tracks")
+print("Fedra file: ", fedra_tfile)
 
-# fedra file
-if args.sample == "V2":
-    fedra_dir   = f"/eos/experiment/sndlhc/users/dancc/FEDRA/muon_Euniform_RUN{args.run}_V2/cell_reco"
-    histo_dir = f"{eos_dir}/emu/LHC_-160urad_magfield_2022TCL6_muons_rock_2e8pr_spectregen_18cmB21_transpVeto_SWANBINNING_V2"
-    output_dir = f"{work_dir}/emu/root/clusters_V2"
-elif args.sample == "FLUKA":
-    fedra_dir   = f"/eos/experiment/sndlhc/users/dancc/FEDRA/muon_Euniform_RUN{args.run}_FLUKA25/b0000{args.brick}/cell_reco_retrk"
-    histo_dir = f"{eos_dir}/emu/ALL_lhc_ir1_coll_2023_exp001_fort_spectregen_SWANBINNING"
-    output_dir = f"{work_dir}/emu/root/fluka"
-elif args.sample == "data":
-    fedra_dir = f"/eos/experiment/sndlhc/emulsionData/emureco_Napoli/RUN{args.run}/b{args.run:04d}{args.brick}/cells"
-    histo_dir = f"{eos_dir}/emu/data/b{args.run:04d}{args.brick}"
-    output_dir = f"{work_dir}/emu/root/clusters_data/b{args.run:04d}{args.brick}"
-
-output_dir_path = Path(output_dir)
-output_dir_path.mkdir(parents=True, exist_ok=True)
-
-fedra_fname = f"{fedra_dir}/cell_{args.cellx}0_{args.celly}0/b0000{args.brick}/b0000{args.brick}.0.{args.cellx}.{args.celly}.trk.root"
-if args.sample == "data":
-    fedra_fname = f"{fedra_dir}/cell_{args.cellx}0_{args.celly}0/b{args.run:04d}{args.brick}/b{args.run:04d}{args.brick}.0.0.0.trk.root"
-
-# histogram file
-histo_fname = f"{histo_dir}/brick{args.brick}_cell_{args.cellx}.{args.celly}_binning{args.binwidth}um.root"
-try:
-    histo_tfile = ROOT.TFile(f"{histo_fname}")
-    print("Histo file opened OK: ", histo_tfile)
-except:
-    print("WARNING: histo tfile does not exist. Will make the histograms (~2.5 min)")
-    # if file doesn't exist, make histograms yourself
+def temp_tree(fedra_ttree, temp_output_file):
     h2 = {}
     for p in range(1,58):
         h2[f"h2_{args.cellx}_{args.celly}_p{p}"] = ROOT.TH2F(
@@ -69,49 +43,95 @@ except:
             nbins_cell, yi_cell, yf_cell
         )
 
-    # fill histograms
-    print("Will fill plate histograms")
-    histo_tfile = ROOT.TFile(f"{histo_fname}","recreate")
-    fedra_tfile = ROOT.TFile(f"{fedra_fname}")
-    fedra_ttree = fedra_tfile.Get("tracks")
+    # output file
+    output_tfile = ROOT.TFile(temp_output_file, "recreate")
+    output_ttree = ROOT.TTree("bin_tree","Tree of stuff")
+    
+    run   = array('i',[0])
+    brick = array('i',[0])
+    cellx = array('i',[0])
+    celly = array('i',[0])
+    plate = array('i',[0])
+    binx = array('i',[0])
+    biny = array('i',[0])
+    centerx = array('f',[0])
+    centery = array('f',[0])
+    bincontent = array('f',[0])
+    v_tracks = ROOT.std.vector('int')()
+
+    run[0]   = args.run
+    brick[0] = args.brick
+    cellx[0] = args.cellx
+    celly[0] = args.celly
+    output_ttree.Branch("run",run,"run/I")
+    output_ttree.Branch("brick",brick,"brick/I")
+    output_ttree.Branch("cellx", cellx,"cellx/I")
+    output_ttree.Branch("celly", celly,"celly/I")
+    output_ttree.Branch("plate", plate,"plate/I")
+    output_ttree.Branch("binx", binx,"binx/I")
+    output_ttree.Branch("biny", biny,"biny/I")
+    output_ttree.Branch("centerx", centerx,"centerx/F")
+    output_ttree.Branch("centery", centery,"centery/F")
+    output_ttree.Branch("bincontent", bincontent,"bincontent/F")
+    output_ttree.Branch("tracks",v_tracks)
+
+    d_global_bins = defaultdict(list)
+    print("will loop over FEDRA trk tree")
     for ievent, event in enumerate(fedra_ttree):
         p = event.s[0].Plate()
-        h2[f"h2_{args.cellx}_{args.celly}_p{p}"].Fill(event.sf[0].X(),event.sf[0].Y())
-    print("finished filling plate histograms")
-    histo_tfile.cd()
+        global_bin = h2[f"h2_{args.cellx}_{args.celly}_p{p}"].Fill(event.sf[0].X(),event.sf[0].Y())
+        d_global_bins[(p,global_bin)].append(event.t.ID())
 
     cells_dir = ROOT.gDirectory.mkdir(f"cells")
-    if not cells_dir:
-        print("ERROR: failed to create cells dir")
-        exit()
     cells_subdir = cells_dir.mkdir(f"c{args.cellx}_{args.celly}")
-    if not cells_subdir:
-        print("ERROR: failed to create cells SUBdir")
-        exit()
     cells_subdir.cd()
     for h in h2:
         h2[h].Write()
-    print("Finished filling plate histograms")
 
-print("Opening FEDRA file")    
-fedra_tfile = ROOT.TFile(f"{fedra_fname}")
-fedra_ttree = fedra_tfile.Get("tracks")
-print("Fedra file: ", fedra_tfile)
+    for p in range(1,58):
+        plate[0] = p
+        # get th2f of plate p
+        th2 = h2[f"h2_{args.cellx}_{args.celly}_p{p}"]
+        xbins = th2.GetXaxis().GetNbins()
+        ybins = th2.GetYaxis().GetNbins()
+
+        for x in range(1,xbins+1):
+            binx[0] = x
+            centerx[0] = th2.GetXaxis().GetBinCenter(x)
+            for y in range(1,ybins+1):
+                v_tracks.clear()
+                biny[0] = y
+                centery[0] = th2.GetYaxis().GetBinCenter(y)
+                global_bin = th2.GetBin(x,y)
+                bincontent[0] = th2.GetBinContent(global_bin)
+                if bincontent[0] == 0:
+                    # sparse: dont fill empty bins
+                    continue
+                #print(f"pxy: {p}, {x}, {y}, global bin {global_bin}, content: {bincontent[0]}, tracks: {d_global_bins[(p,global_bin)]}")
+                for l in d_global_bins.get((p,global_bin),[]):
+                    v_tracks.push_back(l)
+                output_ttree.Fill()
+    print("finished looping over FEDRA trk tree")
+
+    output_tfile.cd()
+    output_ttree.Write()
+
+temp_tree(fedra_ttree, args.temp_output_file)
 
 # clusterize
-def cluster_xy(h2, plate, threshold, maxgap=0):
-    ax = h2.GetXaxis()
-    ay = h2.GetYaxis()
-    d_tup = {} 
+def cluster_xy(tree, plate, threshold, maxgap=0):
+    d_tup = {}
     d_tup_in_clus = {}
-    for bx in range(1,ax.GetNbins()+1):
-        for by in range(1,ay.GetNbins()+1):
-            bxy = h2.GetBin(bx,by)
-            bc = h2.GetBinContent(bxy)
-            d_tup[(bx,by,plate)] = bc
-            d_tup_in_clus[(bx,by,plate)] = False
+    d_tracks = {}
+    for ev in tree:
+        if ev.plate != plate:
+            continue
+        key = (ev.binx, ev.biny, plate)
+        d_tup[key] = ev.bincontent
+        d_tup_in_clus[key] = False
+        d_tracks[key] = list(ev.tracks)
     l_tup = list(d_tup) # list of keys
-
+    
     # check for adjacency between tuples ti, tj
     def is_adjacent(ti,tj,maxgap):
         if abs(tj[0]-ti[0]) < 2+maxgap and abs(tj[1]-ti[1]) < 2+maxgap:
@@ -155,7 +175,7 @@ def cluster_xy(h2, plate, threshold, maxgap=0):
         xy_cluster = []
         for ci in c:
             #tup = (ax.GetBinCenter(ci[0]), ay.GetBinCenter(ci[1]), plate, d_tup[ci])
-            tup = (ci[0], ci[1], plate, d_tup[ci])
+            tup = (ci[0], ci[1], plate, d_tup[ci], d_tracks[ci])
             xy_cluster.append(tup)
         l_xy_clusters.append(xy_cluster)
     return l_xy_clusters
@@ -201,19 +221,22 @@ def cluster_z(lcxyp1, lcxyp2,maxgap=0):
 
     # finished
     return l_cluster_sum
-                
-        
+
+# input ttree (preselection)
+tfile_input = ROOT.TFile(args.temp_output_file)
+ttree_input = tfile_input.Get("bin_tree")
+
 # first, per-plate clusters in xy
 xy_clus = {}
 cell_xyz_clusters = []
 print("Will make XY clusters")
 for p in range(3,57): # FEDRA tracks cannot start in p=57, so excluded
     print(f"clustering plate {p}")
-    h2_p = histo_tfile.Get(f"cells/c{args.cellx}_{args.celly}/h2_{args.cellx}_{args.celly}_p{p}")
+    #h2_p = histo_tfile.Get(f"cells/c{args.cellx}_{args.celly}/h2_{args.cellx}_{args.celly}_p{p}")
     thres = args.threshold
-    if h2_p.GetEntries() > 20000:
-        thres+=1
-    xy_clus[p] = cluster_xy(h2_p, p, thres,args.maxgap)
+    #if h2_p.GetEntries() > 20000:
+    #    thres+=1
+    xy_clus[p] = cluster_xy(ttree_input, p, thres,args.maxgap)
 print("Will make Z clusters")
 for p in range(3,57):
     print(f"Z-clustering up to plate {p}")
@@ -290,11 +313,13 @@ class cluster_shower():
         return len(self.l_clusters)
     def get_cluster(self,i):
         return self.l_clusters[i]
+    def get_cluster_tracks(self,i):
+        return self.l_clusters[i][4]
     def get_emu_coord(self,cluster):
         x_index = cluster[0]
         y_index = cluster[1]
         z_index = cluster[2]
-        xi, xf, yi, yf = get_cell_borders(self.cell[0], self.cell[1], self.brick, is_data)
+        xi, xf, yi, yf = get_cell_borders(self.cell[0], self.cell[1], self.brick)
         ndiv = int(10000/self.binning)
         stepx = (xf-xi)/ndiv
         stepy = (yf-yi)/ndiv
@@ -436,39 +461,10 @@ for i,c in enumerate(cell_xyz_clusters):
             h3.Fill(clus[2], x, y, clus[3])
 print("now we have the rough selection, we can copy the tree")
 print("")
-boxy_fname = f"{histo_dir}/boxy_{args.cellx}_{args.celly}_bin{args.binwidth}_minclus{args.min_clusters}_thres{args.threshold}_maxgap{args.maxgap}.root"
-
-if is_mc:
-    try:
-        tfile_boxy = ROOT.TFile(boxy_fname)
-        tree_sel = tfile_boxy.Get("tracks")
-    except:
-        print("Boxy tree does not exist. Creating one... (~6 minutes)")
-        tfile_boxy = ROOT.TFile(boxy_fname,"recreate")
-        tree_sel = fedra_ttree.CloneTree(0)
-        nentries_fedra = fedra_ttree.GetEntries()
-        for ievent, event in enumerate(fedra_ttree):
-            save_event = False
-            if ievent % 1000 == 0 :
-                print(f"event {ievent}/{nentries_fedra}",end="\r")
-            for cid in d_cluster_sel:
-                if event.sf[0].X() < d_cluster_sel[cid][0] or event.sf[0].X() > d_cluster_sel[cid][3]:
-                    continue
-                if event.sf[0].Y() < d_cluster_sel[cid][1] or event.sf[0].Y() > d_cluster_sel[cid][4]:
-                    continue
-                if event.s[0].Plate() < d_cluster_sel[cid][2] or event.s[0].Plate() > d_cluster_sel[cid][5]:
-                    continue
-                save_event = True
-                break
-            if save_event:
-                tree_sel.Fill()
-        tree_sel.Write()
-
-        # we have to run n_clusters times over a reduced ttree, hopefully will be faster
-        print(f"TTree copied. Running over reduced tree, entries: {tree_sel.GetEntries()} / {fedra_ttree.GetEntries()}")
 
 # output ttree
-out_tfile = ROOT.TFile(f"{output_dir}/cluster_{args.cellx}_{args.celly}_bin{args.binwidth}_minclus{args.min_clusters}_thres{args.threshold}_maxgap{args.maxgap}.root","recreate")
+output_filename = f"{args.output_dir}/cluster_{args.cellx}_{args.celly}_bin{args.binwidth}_minclus{args.min_clusters}_thres{args.threshold}_maxgap{args.maxgap}.root"
+out_tfile = ROOT.TFile(output_filename,"recreate")
 out_ttree = ROOT.TTree("emu_match","Matching tree, from emu fedra")
 
 #
@@ -500,6 +496,7 @@ clus_x = ROOT.std.vector('float')()
 clus_y = ROOT.std.vector('float')()
 clus_z = ROOT.std.vector('float')()
 clus_ntracks = ROOT.std.vector('float')()
+clus_tracks = ROOT.std.vector('float')()
 
 out_ttree.Branch("shw_nclusters", emu_nclusters, "emu_nclusters/I")
 out_ttree.Branch("shw_ntracks", emu_ntracks, "emu_ntracks/F")
@@ -522,6 +519,7 @@ out_ttree.Branch("clus_x",clus_x)
 out_ttree.Branch("clus_y",clus_y)
 out_ttree.Branch("clus_z",clus_z)
 out_ttree.Branch("clus_ntracks",clus_ntracks)
+out_ttree.Branch("clus_tracks",clus_tracks)
 
 for i,c in enumerate(cell_xyz_clusters):
 
@@ -541,6 +539,7 @@ for i,c in enumerate(cell_xyz_clusters):
     clus_y.clear()
     clus_z.clear()
     clus_ntracks.clear()
+    clus_tracks.clear()
     
     myshower = cluster_shower(c,args.cellx, args.celly, args.binwidth, run=args.run, brick=args.brick)
     if myshower.get_nclusters() >= args.min_clusters:
@@ -558,8 +557,10 @@ for i,c in enumerate(cell_xyz_clusters):
             clus_y.push_back(clus[1])
             clus_z.push_back(clus[2])
             clus_ntracks.push_back(clus[3])
+            for trk in clus[4]:
+                clus_tracks.push_back(trk)
 
-        if is_mc:
+        if args.is_mc:
             print(f"======================= SHOWER {i} ===========================")
             d_mcevt = {}
             l_trackcounter = 0
@@ -597,7 +598,7 @@ out_ttree.Write()
 ROOT.gStyle.SetOptStat(0)
 c = ROOT.TCanvas()
 c.SetCanvasSize(1000,1000)
-out_pdf = f"{work_dir}/emu/img/clusters_b{args.run:04d}{args.brick}_{args.cellx}_{args.celly}_bin{args.binwidth}_minclus{args.min_clusters}_thres{args.threshold}_maxgap{args.maxgap}.pdf"
+out_pdf = f"{args.work_dir}/emu/img/clusters_b{args.run:04d}{args.brick}_{args.cellx}_{args.celly}_bin{args.binwidth}_minclus{args.min_clusters}_thres{args.threshold}_maxgap{args.maxgap}.pdf"
 c.Print(f"{out_pdf}[")
 
 # 3d

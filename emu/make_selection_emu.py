@@ -236,6 +236,9 @@ for x in range(1,19):
         if args.celly != 0 and y != args.celly:
             print(f"\tSkipping y = {y}")
             continue
+        if args.run == 1 and args.brick == 22 and x == 11 and y == 4:
+            print(f"\tSkipping problematic cell ({x},{y})")
+            continue
 
         print(f"Doing cell {x}, {y}")
         c, tgr2d, hcell_exit = draw_cell_slices(x,y,c, si=56-slice_width, sf = 56, thres=slice_thres, cluster=True)

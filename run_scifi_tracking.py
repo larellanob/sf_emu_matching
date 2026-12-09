@@ -32,7 +32,8 @@ import tools.run_database as rdb
 
 #inp_filename = "scifi_eventfilter/scifi_selection_R4619_ev18860895.root"
 #inp_filename = "scifi_eventfilter/scifi_selection_R6640_ev369364945.root"
-inp_filename = "scifi_eventfilter/scifi_selection_sndLHC.Ntuple-TGeant4-160urad_100e6pp_FlukaEcut10_digCPP.root"
+inp_filename = "scifi_eventfilter/scifi_selection_R4752.root"
+#inp_filename = "scifi_eventfilter/scifi_selection_sndLHC.Ntuple-TGeant4-160urad_100e6pp_FlukaEcut10_digCPP.root"
 inp_filename_nodir = inp_filename.split("/")[-1]
 output_file_id = inp_filename_nodir.replace("scifi_selection_","")
 output_file_id = output_file_id.replace(".root","")
@@ -40,7 +41,7 @@ print("Output file tag:",output_file_id)
 
 # geometry
 if args.mcfile == "":
-    geo_file = ana.GetGeoPath(geo_paths,args.run)
+    geo_file = ana.GetGeoPath(args.run, geo_paths)
     SciFiDet, MuFilter = ana.GetGeometry(geo_file)
 else:
     if args.mcgeofile == "":

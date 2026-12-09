@@ -21,6 +21,10 @@ parser = ArgumentParser()
 parser.add_argument("--run" , dest="run"      , default=0    , type=int)
 parser.add_argument("--mc"  , dest="mcfile"   , default="")
 parser.add_argument("--frac", dest="run_frac" , default=1.0  , type=float)
+parser.add_argument("--event", dest="event", default=0, type=int)
+parser.add_argument("--part", dest="part", default=-1, type=int)
+parser.add_argument("--inputfile", default="")
+parser.add_argument("--cuts", action='store_true')
 args = parser.parse_args(clean_argv[1:])
 
 if (args.run < 4575 or args.run > 4854) and args.mcfile == "":
@@ -31,12 +35,14 @@ import tools.run_database as rdb
 # check our database for non-zero entries
 # if not MC, use TchainGetter to get data file
 if args.mcfile == "":
-    ch = ana.GetTChain(run_paths,args.run)
+    #db_path = ana.GetDataBasePath(args.run, run_paths)
+    print(f"db path is {run_paths}")
+    ch = ana.GetTChain(args.run, args.part, run_paths)
     # geometry and detectors
-    geo_file = ana.GetGeoPath(geo_paths,args.run)
+    geo_file = ana.GetGeoPath(args.run, geo_paths)
     SciFiDet, MuFilter = ana.GetGeometry(geo_file)
     run_nevts = rdb.get_run_entries(args.run)
-    print("run events",run_nevts)
+    print("run events", run_nevts)
 
 else:
     mcpath = args.mcfile.split("/")[0:-1]
@@ -48,6 +54,12 @@ else:
     geo_file = f"{mcpath}/geofile_full.Ntuple-TGeant4.root"
     SciFiDet, MuFilter = ana.GetGeometry(geo_file)
     run_nevts = ch2.GetEntries()
+
+if args.inputfile!= "":
+    print("do it again")
+    ch = ROOT.TChain("rawConv")
+    ch.Add(args.inputfile)
+    
 chfile = ch.GetFile()
 
 # event loop
@@ -59,12 +71,19 @@ if args.mcfile == "":
     out_filename = f"scifi_eventfilter/scifi_selection_R{args.run}.root"
     if args.run_frac != 1.0:
         out_filename = f"scifi_eventfilter/scifi_selection_R{args.run}_frac{args.run_frac}.root"
+    if args.event != 0:
+        out_filename = f"scifi_eventfilter/scifi_selection_R{args.run}_ev{args.event}.root"
 else:
     mcfname = args.mcfile.split("/")[-1]
     mcfname = mcfname.replace(".root","")
     out_filename = f"scifi_eventfilter/scifi_selection_{mcfname}.root"
     if args.run_frac != 1.0:
         out_filename = f"scifi_eventfilter/scifi_selection_{mcfname}_frac{args.run_frac}.root"
+    if args.event != 0:
+        out_filename = f"scifi_eventfilter/scifi_selection_{mcfname}_ev{args.event}.root"
+
+if args.cuts:
+    out_filename.replace(".root", "_cuts.root")
         
 out_file   = ROOT.TFile(out_filename,"recreate")
 # output tree of rawConv, our filtered events
@@ -91,6 +110,11 @@ else:
     my_cutflow.set_data_name(f"MC: {mcfname}")
 
 for ievent, event in enumerate(ch):# event is an entry in the chain
+    if args.event != 0 and event.EventHeader.GetEventNumber() != args.event:
+        continue
+    else:
+        print(f"We found event {args.event}")
+        
     if ievent >= run_nevts*args.run_frac:
         print("Breaking event loop. Above looping fraction.")
         break
@@ -98,51 +122,54 @@ for ievent, event in enumerate(ch):# event is an entry in the chain
     SciFiDet.InitEvent(event.EventHeader)
     MuFilter.InitEvent(event.EventHeader)
 
-    my_cutflow.Fill("Initial events")
-    # veto cuts
-    if not cuts.veto_cut(event.Digi_MuFilterHits):
-        seen_events+=1
-        continue
-    my_cutflow.Fill("Both veto bars")
+    if args.cuts:
+        my_cutflow.Fill("Initial events")
+        # veto cuts
+        if not cuts.veto_cut(event.Digi_MuFilterHits):
+            seen_events+=1
+            continue
+        my_cutflow.Fill("Both veto bars")
 
-    if not cuts.scifi_gt_n_hits(event.Digi_ScifiHits,160):
-        seen_events+=1
-        continue
-    my_cutflow.Fill("Global number of hits")
+        if not cuts.scifi_gt_n_hits(event.Digi_ScifiHits,160):
+            seen_events+=1
+            continue
+        my_cutflow.Fill("Global number of hits")
 
-    # grab horizontal and vertical hits
-    h_hits = ROOT.std.vector('int')(5, 0)
-    v_hits = ROOT.std.vector('int')(5, 0)
-    ana.getSciFiHitsPerStation(event.Digi_ScifiHits,h_hits,v_hits)
-    # will concatate them here
-    hits=[]
-    # hits in all scifi stations
-    zero_hits_in_station = False
-    for i in range(len(h_hits)):
-        if h_hits[i] == 0 or v_hits[i] == 0:
-            zero_hits_in_station = True
-            break
-        else:
-            hits.append(h_hits[i]+v_hits[i])
-    if zero_hits_in_station:
-        seen_events+=1
-        continue
-    my_cutflow.Fill("No zero hit stations")
+        # grab horizontal and vertical hits
+        h_hits = ROOT.std.vector('int')(5, 0)
+        v_hits = ROOT.std.vector('int')(5, 0)
+        ana.getSciFiHitsPerStation(event.Digi_ScifiHits,h_hits,v_hits)
+        # will concatate them here
+        hits=[]
+        # hits in all scifi stations
+        zero_hits_in_station = False
+        for i in range(len(h_hits)):
+            if h_hits[i] == 0 or v_hits[i] == 0:
+                zero_hits_in_station = True
+                break
+            else:
+                hits.append(h_hits[i]+v_hits[i])
+        if zero_hits_in_station:
+            seen_events+=1
+            continue
+        my_cutflow.Fill("No zero hit stations")
 
-    # hardcoded cuts
-    # this shuold be a proper Task at some point
-    if hits[1] < 100:
-        seen_events+=1
-        continue
-    my_cutflow.Fill("S2 hits > 100")
-    if hits[0] > 10 or hits[3] > 10 or hits[4] > 10:
-        seen_events+=1
-        continue
-    my_cutflow.Fill("Hits < 10 in S1, S3, or S4")
-    # end of the cuts, event passed
-    passing_events+=1
-    pass_estimate = (float(passing_events)/seen_events)*run_nevts
-    print(f"Last pass event: {ievent}/{run_nevts} ({100.*float(ievent)/run_nevts:.2f}% done). Pass so far: {passing_events}",
+        # hardcoded cuts
+        # this shuold be a proper Task at some point
+        if hits[1] < 100:
+            seen_events+=1
+            continue
+        my_cutflow.Fill("S2 hits > 100")
+        if hits[0] > 10 or hits[3] > 10 or hits[4] > 10:
+            seen_events+=1
+            continue
+        my_cutflow.Fill("Hits < 10 in S1, S3, or S4")
+
+    
+        # end of the cuts, event passed
+        passing_events+=1
+        pass_estimate = (float(passing_events)/seen_events)*run_nevts
+        print(f"Last pass event: {ievent}/{run_nevts} ({100.*float(ievent)/run_nevts:.2f}% done). Pass so far: {passing_events}",
           end="\r")
     out_tree.Fill()
 
