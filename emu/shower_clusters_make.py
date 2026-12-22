@@ -48,11 +48,9 @@ cell_xyz_clusters = []
 print("Will make XY clusters")
 for p in range(3,57): # FEDRA tracks cannot start in p=57, so excluded
     print(f"clustering plate {p}")
-    #h2_p = histo_tfile.Get(f"cells/c{args.cellx}_{args.celly}/h2_{args.cellx}_{args.celly}_p{p}")
-    thres = args.threshold
     #if h2_p.GetEntries() > 20000:
     #    thres+=1
-    xy_clus[p] = shwclus.cluster_xy(ttree_input, p, thres,args.maxgap)
+    xy_clus[p] = shwclus.cluster_xy(ttree_input, p, args.threshold,args.maxgap)
 print("Will make Z clusters")
 for p in range(3,57):
     print(f"Z-clustering up to plate {p}")

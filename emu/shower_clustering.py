@@ -1,3 +1,5 @@
+import ROOT
+
 def temp_tree(fedra_ttree, temp_output_file):
     h2 = {}
     for p in range(1,58):
@@ -82,7 +84,11 @@ def temp_tree(fedra_ttree, temp_output_file):
     output_ttree.Write()
 
 # clusterize
-def cluster_xy(tree, plate, threshold, maxgap=0):
+from collections import Counter
+def cluster_xy(tree, plate, threshold,
+               maxgap=0,
+               nbins=100,
+               line_fraction=0.2):
     d_tup = {}
     d_tup_in_clus = {}
     d_tracks = {}
@@ -90,9 +96,18 @@ def cluster_xy(tree, plate, threshold, maxgap=0):
         if ev.plate != plate:
             continue
         key = (ev.binx, ev.biny, plate)
-        d_tup[key] = ev.bincontent
-        d_tup_in_clus[key] = False
-        d_tracks[key] = list(ev.tracks)
+        if ev.bincontent >= threshold:
+            d_tup[key] = ev.bincontent
+            d_tup_in_clus[key] = False
+            d_tracks[key] = list(ev.tracks)
+
+    # check for anomalous straight lines and delete entire columns/rows
+    col_n = Counter(x for x, y, p in d_tup)
+    row_n = Counter(y for x, y, p in d_tup)
+    cut = nbins*line_fraction
+    d_tup = { k: v for k, v in d_tup.items()
+              if row_n[k[1]] <= cut and col_n[k[0]] <= cut }
+
     l_tup = list(d_tup) # list of keys
     
     # check for adjacency between tuples ti, tj
@@ -107,9 +122,6 @@ def cluster_xy(tree, plate, threshold, maxgap=0):
         for tj in l_tup:
             if d_tup_in_clus[tj]:
                 continue
-            if d_tup[tj] < threshold:
-                # nothing to cluster
-                continue
             if is_adjacent(ti, tj,maxgap):
                 d_tup_in_clus[tj] = True
                 cluster.append(tj)
@@ -121,9 +133,6 @@ def cluster_xy(tree, plate, threshold, maxgap=0):
         if d_tup_in_clus[ti]:
             # this tuple already in a cluster
             continue
-        if d_tup[ti] < threshold:
-            # nothing to cluster
-            continue
         # if not part of existing cluster, start a new one
         cluster = [ti]
         d_tup_in_clus[ti] = True
@@ -131,20 +140,24 @@ def cluster_xy(tree, plate, threshold, maxgap=0):
         grow_cluster(ti, cluster)
         l_all_clusters.append(cluster)
 
-    # transform clusters from index to real coordinates, and put
-    # bincontent as 4th index in a tuple
+    # build the return
     l_xy_clusters = []
     for c in l_all_clusters:
         xy_cluster = []
         for ci in c:
-            #tup = (ax.GetBinCenter(ci[0]), ay.GetBinCenter(ci[1]), plate, d_tup[ci])
+            # x, y, plate, bincontent, list of tracks
             tup = (ci[0], ci[1], plate, d_tup[ci], d_tracks[ci])
             xy_cluster.append(tup)
         l_xy_clusters.append(xy_cluster)
     return l_xy_clusters
 
-def check_xy_cluster():
-    pass
+def check_xy_cluster(clus, nbins=100, line_fraction=0.2):
+    '''we check xy clusters for weird stuff
+
+    currently not checking for anything
+    '''
+    clean = []
+    return clean
 
 def cluster_z(lcxyp1, lcxyp2,maxgap=0):
     '''clusterization in z. input is list of xy-clusters for two plates.
